@@ -2536,7 +2536,7 @@ bool driver_init (void)
 #else
     hal.info = "STM32F756";
 #endif
-    hal.driver_version = "261104";
+    hal.driver_version = "261129";
     hal.driver_url = GRBL_URL "/STM32F7xx";
 #ifdef BOARD_NAME
     hal.board = BOARD_NAME;
@@ -2755,15 +2755,15 @@ bool driver_init (void)
     driver_spindles_init();
 #endif
 
+#if SPINDLE_ENCODER_ENABLE || (QEI_ENABLE && defined(QEI_PORT))
+    driver_encoders_init();
+#endif
+
 #if STEP_INJECT_ENABLE
     if((step_pulse.inject.timer = hal.timer.claim((timer_cap_t){ .periodic = Off }, 100))) {
         hal.stepper.output_step = stepperOutputStep;
         hal.stepper.claim_motor = stepperClaimMotor;
     }
-#endif
-
-#if SPINDLE_ENCODER_ENABLE || (QEI_ENABLE && defined(QEI_PORT))
-    driver_encoders_init();
 #endif
 
 #if ETHERNET_ENABLE
