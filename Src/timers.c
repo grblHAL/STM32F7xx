@@ -24,7 +24,6 @@
 
 typedef struct {
     TIM_TypeDef *timer;
-    timer_resolution_t resolution;
     bool claimed;
     timer_cfg_t cfg;
     timer_cap_t cap;
@@ -211,17 +210,26 @@ static dtimer_t timers[] = {
 
 static dtimer_t *timer_get (TIM_TypeDef *timer)
 {
-    dtimer_t *dtimer = NULL;
     uint_fast8_t idx = sizeof(timers) / sizeof(dtimer_t);
 
     do {
-        if(timers[--idx].timer == timer) {
-            dtimer = &timers[idx];
-            break;
-        }
+        if(timers[--idx].timer == timer)
+            return &timers[idx];
     } while(idx);
 
-    return dtimer;
+    return NULL;
+}
+
+TIM_TypeDef *timer_get_hw (hal_timer_t *timer)
+{
+    uint_fast8_t idx = sizeof(timers) / sizeof(dtimer_t);
+
+    do {
+        if(&timers[--idx] == (dtimer_t *)timer)
+            return timers[idx].timer;
+    } while(idx);
+
+    return NULL;
 }
 
 timer_resolution_t timer_get_resolution (TIM_TypeDef *timer)
