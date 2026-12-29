@@ -1467,7 +1467,7 @@ static void aux_irq_handler (uint8_t port, bool state)
         }
         signals.mask |= aux_in->signal.mask;
         if(aux_in->irq_mode == IRQ_Mode_Change)
-            signals.deasserted = hal.port.wait_on_input(Port_Digital, aux_in->port, WaitMode_Immediate, 0.0f) == 0;
+            signals.deasserted = ioport_wait_on_input(Port_Digital, aux_in->port, WaitMode_Immediate, 0.0f) == 0;
     }
 
     if(signals.mask) {
@@ -1483,7 +1483,7 @@ __attribute__((weak)) void motor_fault_add_pin (input_signal_t *input, xbar_t *p
 }
 
 #ifdef USE_EXPANDERS
-__attribute__((weak)) bool input_add_expander_pin (xbar_t *pin)
+__attribute__((weak)) bool input_add_expander_pin (uint8_t port, xbar_t *pin)
 {
     return false;
 }
@@ -1495,7 +1495,7 @@ static bool aux_claim_explicit (aux_ctrl_t *aux_ctrl)
 
 #ifdef USE_EXPANDERS
     if(aux_ctrl->gpio.port == (void *)EXPANDER_PORT)
-        return input_add_expander_pin((xbar_t *)aux_ctrl->input);
+        return input_add_expander_pin(aux_ctrl->port, (xbar_t *)aux_ctrl->input);
 #endif
 
     if(aux_ctrl->input == NULL) {
@@ -1610,117 +1610,6 @@ static void aux_assign_irq (void)
         }
     }
 }
-
-#if xSPINDLE_ENCODER_ENABLE
-
-static spindle_data_t *spindleGetData (spindle_data_request_t request)
-{
-    bool stopped;
-    uint32_t pulse_length, rpm_timer_delta;
-    spindle_encoder_counter_t encoder;
-
-    uint32_t irq = __get_PRIMASK();
-    __set_PRIMASK(1);
-
-    memcpy(&encoder, &spindle_encoder.counter, sizeof(spindle_encoder_counter_t));
-
-    pulse_length = spindle_encoder.timer.pulse_length / spindle_encoder.tics_per_irq;
-    rpm_timer_delta = RPM_TIMER_COUNT - spindle_encoder.timer.last_pulse;
-
-    __set_PRIMASK(irq);
-
-    // If no spindle pulses during last 250 ms assume RPM is 0
-    if((stopped = ((pulse_length == 0) || (rpm_timer_delta > spindle_encoder.maximum_tt)))) {
-        spindle_data.rpm = 0.0f;
-        rpm_timer_delta = (uint16_t)(((uint16_t)RPM_COUNTER->CNT - (uint16_t)encoder.last_count)) * pulse_length;
-    }
-
-    switch(request) {
-
-        case SpindleData_Counters:
-            spindle_data.index_count = encoder.index_count;
-            spindle_data.pulse_count = encoder.pulse_count + (uint32_t)((uint16_t)RPM_COUNTER->CNT - (uint16_t)encoder.last_count);
-            spindle_data.error_count = spindle_encoder.error_count;
-            break;
-
-        case SpindleData_RPM:
-            if(!stopped)
-                spindle_data.rpm = spindle_encoder.rpm_factor / (float)pulse_length;
-            break;
-
-        case SpindleData_AtSpeed:
-            if(!stopped)
-                spindle_data.rpm = spindle_encoder.rpm_factor / (float)pulse_length;
-            spindle_data.state_programmed.at_speed = !spindle_data.at_speed_enabled || (spindle_data.rpm >= spindle_data.rpm_low_limit && spindle_data.rpm <= spindle_data.rpm_high_limit);
-            spindle_data.state_programmed.encoder_error = spindle_encoder.error_count > 0;
-            break;
-
-        case SpindleData_AngularPosition:
-            spindle_data.angular_position = (float)encoder.index_count +
-                    ((float)((uint16_t)encoder.last_count - (uint16_t)encoder.last_index) +
-                              (pulse_length == 0 ? 0.0f : (float)rpm_timer_delta / (float)pulse_length)) *
-                                spindle_encoder.pulse_distance;
-            break;
-    }
-
-    return &spindle_data;
-}
-
-static void spindleDataReset (void)
-{
-    while(spindle_encoder.spin_lock);
-
-    uint32_t timeout = uwTick + 1000; // 1 second
-
-    uint32_t index_count = spindle_encoder.counter.index_count + 2;
-    if(spindleGetData(SpindleData_RPM)->rpm > 0.0f) { // wait for index pulse if running
-
-        while(index_count != spindle_encoder.counter.index_count && uwTick <= timeout);
-
-//        if(uwTick > timeout)
-//            alarm?
-    }
-
-#if RPM_TIMER_N != 2
-    rpm_timer_ovf = 0;
-#endif
-
-    RPM_TIMER->EGR |= TIM_EGR_UG; // Reload RPM timer
-    RPM_COUNTER->CR1 &= ~TIM_CR1_CEN;
-
-    spindle_encoder.timer.last_index =
-    spindle_encoder.timer.last_index = RPM_TIMER_COUNT;
-
-    spindle_encoder.timer.pulse_length =
-    spindle_encoder.counter.last_count =
-    spindle_encoder.counter.last_index =
-    spindle_encoder.counter.pulse_count =
-    spindle_encoder.counter.index_count =
-    spindle_encoder.error_count = 0;
-
-    RPM_COUNTER->EGR |= TIM_EGR_UG;
-    RPM_COUNTER->CCR1 = spindle_encoder.tics_per_irq;
-    RPM_COUNTER->CR1 |= TIM_CR1_CEN;
-}
-
-static void onSpindleProgrammed (spindle_ptrs_t *spindle, spindle_state_t state, float rpm, spindle_rpm_mode_t mode)
-{
-    if(on_spindle_programmed)
-        on_spindle_programmed(spindle, state, rpm, mode);
-
-    if(spindle->get_data == spindleGetData) {
-        if((spindle_data.at_speed_enabled = spindle->at_speed_tolerance > 0.0f)) {
-            float tolerance = rpm * spindle->at_speed_tolerance / 100.0f;
-            spindle_data.rpm_low_limit = rpm - tolerance;
-            spindle_data.rpm_high_limit = rpm + tolerance;
-        }
-        spindle_data.state_programmed.on = state.on;
-        spindle_data.state_programmed.ccw = state.ccw;
-        spindle_data.rpm_programmed = spindle_data.rpm = rpm;
-    }
-}
-
-#endif // SPINDLE_ENCODER_ENABLE
 
 // Start/stop coolant (and mist if enabled)
 static void coolantSetState (coolant_state_t mode)
@@ -2358,7 +2247,7 @@ static bool driver_setup (settings_t *settings)
     card->on_mount = sdcard_mount;
     card->on_unmount = sdcard_unmount;
 
-    sdcard_mount(NULL);
+//    sdcard_mount(NULL);
 
 #elif SDCARD_ENABLE
 
@@ -2536,7 +2425,7 @@ bool driver_init (void)
 #else
     hal.info = "STM32F756";
 #endif
-    hal.driver_version = "261129";
+    hal.driver_version = "261216";
     hal.driver_url = GRBL_URL "/STM32F7xx";
 #ifdef BOARD_NAME
     hal.board = BOARD_NAME;
@@ -2668,9 +2557,6 @@ bool driver_init (void)
 
     hal.limits_cap = get_limits_cap();
     hal.home_cap = get_home_cap();
-#if SPINDLE_ENCODER_ENABLE
-    hal.driver_cap.spindle_encoder = On;
-#endif
     hal.coolant_cap.bits = COOLANT_ENABLE;
     hal.driver_cap.software_debounce = On;
     hal.driver_cap.step_pulse_delay = On;
@@ -2768,6 +2654,7 @@ bool driver_init (void)
 
 #if ETHERNET_ENABLE
     enet_init();
+    sdcard_early_mount();
 #endif
 
 #ifdef NEOPIXEL_SPI
